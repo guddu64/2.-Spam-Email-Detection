@@ -1,161 +1,230 @@
 
-import pandas as pd
 import re
-from pathlib import Path
+import joblib
+import pandas as pd
 
+from pathlib import Path
 from sklearn.model_selection import train_test_split
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.naive_bayes import MultinomialNB
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
-
-# ---------------------------------
-# 1. LOAD AND REPAIR CSV DATASET
-# ---------------------------------
-
-file_path = Path(__file__).parent / "data.csv"
-
-with open(file_path, "r", encoding="utf-8", errors="replace") as file:
-    lines = file.read().splitlines()
-
-records = []
-buffer = []
-
-for line in lines[1:]:  # Skip incorrect header
-
-    if line.strip() == '"':
-        continue
-
-    buffer.append(line)
-
-    match = re.search(r",(spam|normal)\"?\s*$", line)
-
-    if match:
-        label = match.group(1)
-
-        parts = []
-
-        for fragment in buffer:
-            text = fragment.strip().strip('"')
-            text = text.replace('""', '"')
-            parts.append(text)
-
-        email = " ".join(parts)
-
-        email = email[:-(len(label) + 1)]
-        email = email.rstrip('"').strip()
-
-        records.append([email, label])
-        buffer = []
-
-# Create a clean DataFrame
-dataset = pd.DataFrame(records, columns=["input", "output"])
-
-# Save repaired dataset
-fixed_path = Path(__file__).parent / "data_fixed.csv"
-dataset.to_csv(fixed_path, index=False)
-
-print("Dataset repaired successfully!")
-print(dataset.head())
-print(dataset.shape)
-print(dataset["output"].value_counts())
-
-
-# ---------------------------------
-# 2. DEFINE INPUT AND OUTPUT
-# ---------------------------------
-
-x = dataset["input"]
-y = dataset["output"]
-
-
-# ---------------------------------
-# 3. SPLIT DATASET
-# ---------------------------------
-
-x_train, x_test, y_train, y_test = train_test_split(
-    x,
-    y,
-    test_size=0.2,
-    random_state=42,
-    stratify=y
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    confusion_matrix
 )
 
-print("Training data:", len(x_train))
-print("Testing data:", len(x_test))
+
+# Project directory
+BASE_DIR = Path(__file__).parent
+
+DATASET_PATH = BASE_DIR / "data.csv"
+CLEAN_DATASET_PATH = BASE_DIR / "data_fixed.csv"
+
+MODEL_PATH = BASE_DIR / "model.pkl"
+VECTORIZER_PATH = BASE_DIR / "vectorizer.pkl"
 
 
-# ---------------------------------
-# 4. TEXT VECTORIZATION
-# ---------------------------------
+# -----------------------------------------
+# 1. LOAD AND CLEAN DATASET
+# -----------------------------------------
 
-vectorizer = TfidfVectorizer()
+def load_dataset():
 
-x_train_vectorized = vectorizer.fit_transform(x_train)
-x_test_vectorized = vectorizer.transform(x_test)
+    with open(
+        DATASET_PATH,
+        "r",
+        encoding="utf-8",
+        errors="replace"
+    ) as file:
+        lines = file.read().splitlines()
 
-print("Text converted into numerical features!")
+    records = []
+    buffer = []
+
+    for line in lines[1:]:
+
+        if line.strip() == '"':
+            continue
+
+        buffer.append(line)
+
+        match = re.search(r",(spam|normal)\"?\s*$", line)
+
+        if match:
+            label = match.group(1)
+
+            # Remove the label from the last line
+            buffer[-1] = re.sub(
+                r",(spam|normal)\"?\s*$",
+                "",
+                buffer[-1]
+            )
+
+            email_parts = []
+
+            for fragment in buffer:
+                text = fragment.strip().strip('"')
+                text = text.replace('""', '"')
+                email_parts.append(text)
+
+            email = " ".join(email_parts).strip()
+
+            records.append([email, label])
+            buffer = []
+
+    dataset = pd.DataFrame(
+        records,
+        columns=["input", "output"]
+    )
+
+    if dataset.empty:
+        raise ValueError("No valid records found in the dataset.")
+
+    dataset.to_csv(CLEAN_DATASET_PATH, index=False)
+
+    print("Dataset loaded and cleaned successfully!")
+    print("\nFirst five records:")
+    print(dataset.head())
+
+    print("\nDataset shape:", dataset.shape)
+    print("\nClass distribution:")
+    print(dataset["output"].value_counts())
+
+    return dataset
 
 
-# ---------------------------------
-# 5. TRAIN MACHINE LEARNING MODEL
-# ---------------------------------
+# -----------------------------------------
+# 2. PREPARE TRAINING AND TESTING DATA
+# -----------------------------------------
 
-model = MultinomialNB()
+def prepare_data(dataset):
 
-model.fit(x_train_vectorized, y_train)
+    X = dataset["input"]
+    y = dataset["output"]
 
-print("Model training completed!")
+    X_train, X_test, y_train, y_test = train_test_split(
+        X,
+        y,
+        test_size=0.2,
+        random_state=42,
+        stratify=y
+    )
 
+    print("\nTraining records:", len(X_train))
+    print("Testing records:", len(X_test))
 
-# ---------------------------------
-# 6. MODEL PREDICTION
-# ---------------------------------
-
-y_pred = model.predict(x_test_vectorized)
-
-
-# ---------------------------------
-# 7. MODEL EVALUATION
-# ---------------------------------
-
-accuracy = accuracy_score(y_test, y_pred)
-
-print("\nModel Accuracy:", accuracy * 100, "%")
-
-print("\nClassification Report:")
-print(classification_report(y_test, y_pred))
-
-print("\nConfusion Matrix:")
-print(confusion_matrix(y_test, y_pred))
+    return X_train, X_test, y_train, y_test
 
 
-# ---------------------------------
-# 8. TEST YOUR OWN EMAIL
-# ---------------------------------
+# -----------------------------------------
+# 3. CONVERT TEXT INTO NUMERICAL FEATURES
+# -----------------------------------------
 
-email = [
-    "Congratulations! You won a free gift. Click here to claim your prize."
-]
+def vectorize_data(X_train, X_test):
 
-email_vectorized = vectorizer.transform(email)
+    vectorizer = TfidfVectorizer()
 
-prediction = model.predict(email_vectorized)
+    X_train_vectorized = vectorizer.fit_transform(X_train)
+    X_test_vectorized = vectorizer.transform(X_test)
 
-print("\nEmail:", email[0])
-print("Prediction:", prediction[0])
+    print("\nText vectorization completed!")
+
+    return vectorizer, X_train_vectorized, X_test_vectorized
 
 
-# ---------------------------------
-# 9. ANOTHER TEST
-# ---------------------------------
+# -----------------------------------------
+# 4. TRAIN THE MACHINE LEARNING MODEL
+# -----------------------------------------
 
-email2 = [
-    "Hello, please attend the meeting tomorrow at 10 AM."
-]
+def train_model(X_train_vectorized, y_train):
 
-email2_vectorized = vectorizer.transform(email2)
+    model = MultinomialNB()
 
-prediction2 = model.predict(email2_vectorized)
+    model.fit(X_train_vectorized, y_train)
 
-print("\nEmail:", email2[0])
-print("Prediction:", prediction2[0])
+    print("\nModel training completed!")
+
+    return model
+
+
+# -----------------------------------------
+# 5. EVALUATE THE MODEL
+# -----------------------------------------
+
+def evaluate_model(model, X_test_vectorized, y_test):
+
+    y_pred = model.predict(X_test_vectorized)
+
+    accuracy = accuracy_score(y_test, y_pred)
+
+    print("\nModel Accuracy:", round(accuracy * 100, 2), "%")
+
+    print("\nClassification Report:")
+    print(classification_report(y_test, y_pred))
+
+    print("\nConfusion Matrix:")
+    print(confusion_matrix(y_test, y_pred))
+
+
+# -----------------------------------------
+# 6. TEST WITH CUSTOM EMAIL MESSAGES
+# -----------------------------------------
+
+def test_email(model, vectorizer):
+
+    test_emails = [
+        "Congratulations! You won a free gift. Click here to claim your prize.",
+        "Hello, please attend the meeting tomorrow at 10 AM."
+    ]
+
+    email_vectors = vectorizer.transform(test_emails)
+
+    predictions = model.predict(email_vectors)
+
+    print("\nCustom Email Predictions:")
+
+    for email, prediction in zip(test_emails, predictions):
+
+        print("\nEmail:", email)
+        print("Prediction:", prediction)
+
+
+# -----------------------------------------
+# 7. SAVE TRAINED MODEL AND VECTORIZER
+# -----------------------------------------
+
+def save_model(model, vectorizer):
+
+    joblib.dump(model, MODEL_PATH)
+    joblib.dump(vectorizer, VECTORIZER_PATH)
+
+    print("\nModel saved successfully!")
+    print("Vectorizer saved successfully!")
+
+
+# -----------------------------------------
+# 8. MAIN FUNCTION
+# -----------------------------------------
+
+def main():
+
+    dataset = load_dataset()
+
+    X_train, X_test, y_train, y_test = prepare_data(dataset)
+
+    vectorizer, X_train_vectorized, X_test_vectorized = vectorize_data(
+        X_train,
+        X_test
+    )
+
+    model = train_model(X_train_vectorized, y_train)
+
+    evaluate_model(model, X_test_vectorized, y_test)
+
+    test_email(model, vectorizer)
+
+    save_model(model, vectorizer)
+
+
+if __name__ == "__main__":
+    main()
